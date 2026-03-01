@@ -43,20 +43,25 @@ func main() {
 	// 1. Connect to Kubernetes
 	config, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)
 	if err != nil {
-		fmt.Printf("Warning: Could not connect to cluster (is kubeconfig set?). Mocking data for demonstration.\n")
+		fmt.Printf("Warning: No kubeconfig found. Mocking data for demonstration.\n\n")
 		printMockTable()
 		os.Exit(0)
 	}
 
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		panic(err.Error())
+		fmt.Printf("Warning: Invalid client config. Mocking data for demonstration.\n\n")
+		printMockTable()
+		os.Exit(0)
 	}
 
 	// 2. Fetch Nodes and build capacity map
 	nodes, err := clientset.CoreV1().Nodes().List(context.TODO(), metav1.ListOptions{})
 	if err != nil {
-		panic(err.Error())
+		// FIXED: Catch dead clusters gracefully instead of panicking!
+		fmt.Printf("Warning: Could not connect to cluster API (cluster might be offline). Mocking data for demonstration.\n\n")
+		printMockTable()
+		os.Exit(0)
 	}
 
 	nodeCapacities := make(map[string]corev1.ResourceList)
@@ -77,7 +82,9 @@ func main() {
 	// 3. Fetch all Pods
 	pods, err := clientset.CoreV1().Pods("").List(context.TODO(), metav1.ListOptions{})
 	if err != nil {
-		panic(err.Error())
+		fmt.Printf("Warning: Could not fetch pods. Mocking data for demonstration.\n\n")
+		printMockTable()
+		os.Exit(0)
 	}
 
 	// 4. Calculate Costs
@@ -90,18 +97,25 @@ func main() {
 		}
 
 		nodeName := pod.Spec.NodeName
-		if _, exists := nodeCapacities[nodeName]; !exists {
+		capacity, exists := nodeCapacities[nodeName]
+		if !exists {
 			continue
 		}
 
 		var cpuReq, memReq float64
 		for _, container := range pod.Spec.Containers {
-			cpuReq += container.Resources.Requests.Cpu().AsApproximateFloat64()
-			memReq += container.Resources.Requests.Memory().AsApproximateFloat64() / (1024 * 1024 * 1024) // GiB
+			if req, ok := container.Resources.Requests[corev1.ResourceCPU]; ok {
+				cpuReq += req.AsApproximateFloat64()
+			}
+			if req, ok := container.Resources.Requests[corev1.ResourceMemory]; ok {
+				memReq += req.AsApproximateFloat64() / (1024 * 1024 * 1024) // GiB
+			}
 		}
 
-		nodeCPU := nodeCapacities[nodeName].Cpu().AsApproximateFloat64()
-		nodeMem := nodeCapacities[nodeName].Memory().AsApproximateFloat64() / (1024 * 1024 * 1024)
+		cpuCap := capacity[corev1.ResourceCPU]
+		memCap := capacity[corev1.ResourceMemory]
+		nodeCPU := cpuCap.AsApproximateFloat64()
+		nodeMem := memCap.AsApproximateFloat64() / (1024 * 1024 * 1024)
 		hourlyRate := nodePrices[nodeName]
 
 		// 50/50 split between CPU and Mem cost
